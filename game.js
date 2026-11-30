@@ -5,7 +5,7 @@
      API & oturum
      ============================================================ */
   const API = 'https://yedigimiz-yarraklar-api.ilhamiustun.workers.dev';
-  const APP_VERSION = 52;
+  const APP_VERSION = 53;
 
   const LEADER_TITLES = [
     'Obsidyen Yarrak Bükücü',
@@ -217,8 +217,13 @@
     const preview = $('facePreview');
     const avatar = $('userAvatar');
     if (src) {
-      preview.innerHTML = '<img src="' + src + '" alt="yüz" />';
-      avatar.innerHTML = '<img src="' + src + '" alt="yüz" />';
+      [preview, avatar].forEach((box) => {
+        box.textContent = '';
+        const img = document.createElement('img');
+        img.setAttribute('src', src);
+        img.alt = 'yüz';
+        box.appendChild(img);
+      });
       faceImg = new Image();
       faceImg.src = src;
     } else {
@@ -237,6 +242,9 @@
 
   function enterMenu() {
     closeArena();
+    adminTargetId = null;
+    $('adminPassBox').hidden = true;
+    $('adminCoinsBox').hidden = true;
     if (!profile) { show('auth'); return; }
     $('userNameText').textContent = profile.username;
     renderCoins();
@@ -484,6 +492,7 @@
       else approved.forEach((u, i) => list.appendChild(adminRow(u, false, i + 1)));
     } catch (err) {
       pendingList.textContent = err.message;
+      $('adminList').textContent = err.message;
     }
   }
 
@@ -717,7 +726,7 @@
   function resizeCanvas() {
     const r = $('canvasWrap').getBoundingClientRect();
     W = Math.max(320, r.width);
-    H = Math.max(220, r.height);
+    H = Math.max(1, r.height);
     dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
@@ -757,10 +766,10 @@
   let arenaReady = false;
   let arenaCountdownTimer = null;
   let arenaPlayers = [];
+  let arenaSelfUid = '';
   let lastArenaRender = 0;
   const arenaFaceImgs = {};
   const arenaLooks = {};
-  const FIRST_HEAD_START_SEC = 0.5;
   const SANDBOX_KEY = 'yy_sandbox_v1';
   let sandboxSettings = { speed: 300, gap: 1.0, jump: 780, immortal: false };
   try {
@@ -880,6 +889,7 @@
         profile.best = data.best;
         profile.games = data.games;
         profile.totalDodged = data.totalDodged;
+        profile.eaten = data.eaten;
         $('newBest').hidden = !data.isBest;
       })
       .catch((err) => {
@@ -913,7 +923,7 @@
       accumulator -= FIXED_DT;
     }
     draw();
-    rafId = requestAnimationFrame(loop);
+    if (running) rafId = requestAnimationFrame(loop);
   }
 
   function update(dt) {
@@ -1025,7 +1035,7 @@
         variance = count > 1 ? 0.8 : 0.7;
       }
       // En az 0.85 sn'lik iniş+tekrar zıplama payı bırak (çözülebilirlik)
-      minGap = Math.max(minGap, 0.85);
+      if (currentMode !== 'sandbox') minGap = Math.max(minGap, 0.85);
       s.spawnDist = s.speed * (minGap + Math.random() * variance);
     }
 
@@ -1644,8 +1654,17 @@
   function completeStory() {
     stopGame();
     const lvl = modeConfig.level;
-    api('/api/story/complete', { method: 'POST', body: { level: lvl } })
+    api('/api/story/complete', { method: 'POST', body: { level: lvl, score: state.score } })
       .then((d) => { if (profile) profile.storyLevel = d.storyLevel; })
+      .catch(() => {});
+    api('/api/score', { method: 'POST', body: { score: state.score } })
+      .then((d) => {
+        if (!profile) return;
+        profile.best = d.best;
+        profile.games = d.games;
+        profile.totalDodged = d.totalDodged;
+        profile.eaten = d.eaten;
+      })
       .catch(() => {});
     const last = lvl >= STORY_LEVELS.length;
     $('storyResultIcon').textContent = last ? '🏆' : '🎉';
@@ -1681,6 +1700,7 @@
         try {
           const m = JSON.parse(e.data);
           if (m.type === 'arena') {
+            if (m.you) arenaSelfUid = m.you;
             const t = performance.now();
             if (t - lastArenaRender > 100) {
               renderArena(m.players, m.phase, m.readyCount);
@@ -1752,7 +1772,8 @@
   }
 
   function renderArena(players, phase, readyCount) {
-    arenaPlayers = players || [];
+    players = players || [];
+    arenaPlayers = players;
     arenaPlayers.forEach((p) => {
       if (p.face && !arenaFaceImgs[p.name]) {
         const im = new Image();
@@ -1782,7 +1803,7 @@
     players.slice(0, 6).forEach((p) => {
       const row = document.createElement('div');
       row.className = 'arena-hud-row';
-      if (profile && p.name === profile.username) row.classList.add('me');
+      if (arenaSelfUid ? p.uid === arenaSelfUid : (profile && p.name === profile.username)) row.classList.add('me');
       const nm = document.createElement('span');
       nm.textContent = (p.rank === 1 ? '🥇 ' : p.rank + '. ') + p.name;
       const sc = document.createElement('strong');
@@ -1803,7 +1824,7 @@
         rank.textContent = '#' + p.rank;
         const name = document.createElement('strong');
         name.textContent = ((p.joinIndex || 0) === firstJoin ? '🥇 ' : '') + p.name
-          + (profile && p.name === profile.username ? ' (sen)' : '');
+          + ((arenaSelfUid ? p.uid === arenaSelfUid : (profile && p.name === profile.username)) ? ' (sen)' : '');
         const score = document.createElement('span');
         score.className = 'admin-stats';
         score.textContent = (p.playing ? '🏃 oynuyor' : p.ready ? '✅ hazır' : '⏳ bekliyor') + ' · ' + p.score;
@@ -1895,6 +1916,8 @@
   });
   $('retryBtn').addEventListener('click', () => {
     if (currentMode === 'arena') returnToArenaLobby();
+    else if (currentMode === 'story' && modeConfig) startGame('story', modeConfig);
+    else if (currentMode === 'sandbox') startGame('sandbox');
     else startGame();
   });
   $('menuBtn').addEventListener('click', enterMenu);

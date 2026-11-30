@@ -149,7 +149,12 @@ export default {
       if (!user) return fail('Giriş yapmalısın.', 401);
       const body = await readBody(request);
       const level = body && body.level;
+      const score = body && body.score;
+      const minimums = [5, 10, 15, 22, 30];
       if (!Number.isInteger(level) || level < 1 || level > 5) return fail('Geçersiz bölüm.');
+      if (!Number.isInteger(score) || score < minimums[level - 1]) {
+        return fail('Bölümü açmak için daha fazla yarraktan kaçmalısın.');
+      }
       const current = user.story_level || 1;
       if (level !== current) return json({ ok: true, storyLevel: current });
       const next = Math.min(5, current + 1);
@@ -188,6 +193,7 @@ export default {
       const hash = await sha256(user.salt + ':' + body.password);
       if (hash !== user.pass_hash) return fail('Kullanıcı adı veya şifre yanlış.', 401);
       if (user.approved !== 1) return fail('Hesabın admin onayını bekliyor.', 403);
+      await env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(Date.now()).run();
       const token = await createSession(env, user.id);
       return json({ token, user: publicUser(user) });
     }
@@ -213,19 +219,21 @@ export default {
       const user = await authenticate(request, env);
       if (!user) return fail('Giriş yapmalısın.', 401);
       const body = await readBody(request);
-      const score = body && Number.isInteger(body.score) ? body.score : -1;
-      if (score < 0 || score > 100000) return fail('Geçersiz skor.');
+      const rawScore = body && Number.isInteger(body.score) ? body.score : -1;
+      if (rawScore < 0) return fail('Geçersiz skor.');
+      const score = Math.min(rawScore, 100000);
       const isBest = score > user.best;
 
       await env.DB.prepare(
         'UPDATE users SET games = games + 1, eaten = eaten + 1, total_dodged = total_dodged + ?, best = MAX(best, ?) WHERE id = ?'
       ).bind(score, score, user.id).run();
 
-      const updated = await env.DB.prepare('SELECT best, games, total_dodged FROM users WHERE id = ?').bind(user.id).first();
+      const updated = await env.DB.prepare('SELECT best, games, total_dodged, eaten FROM users WHERE id = ?').bind(user.id).first();
       return json({
         best: updated.best,
         games: updated.games,
         totalDodged: updated.total_dodged,
+        eaten: updated.eaten,
         isBest,
       });
     }
@@ -383,7 +391,8 @@ export default {
       if (!user) return fail('Giriş yapmalısın.', 401);
       const body = await readBody(request);
       const face = body && body.face;
-      if (typeof face !== 'string' || !face.startsWith('data:image/') || face.length > 200000) {
+      if (typeof face !== 'string' || face.length > 200000
+        || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(face)) {
         return fail('Geçersiz görsel.');
       }
       await env.DB.prepare('UPDATE users SET face = ? WHERE id = ?').bind(face, user.id).run();
@@ -409,15 +418,17 @@ export default {
       const score = body && body.score;
       const won = !!(body && body.won);
       if (!Number.isInteger(chapter) || chapter < 1 || chapter > 5) return fail('Geçersiz bölüm.');
-      if (!Number.isInteger(score) || score < 0 || score > 100000) return fail('Geçersiz puan.');
+      if (!Number.isInteger(score) || score < 0) return fail('Geçersiz puan.');
+      const safeScore = Math.min(score, 100000);
+      if (won && safeScore < chapter * 50) return fail('Bölümü açmak için daha fazla puan toplamalısın.');
 
       const current = user.epsa_chapter || 1;
       const nextChapter = won && chapter === current ? Math.min(5, current + 1) : current;
-      const best = Math.max(user.epsa_best || 0, score);
+      const best = Math.max(user.epsa_best || 0, safeScore);
       await env.DB.prepare(
         'UPDATE users SET epsa_chapter = ?, epsa_best = ?, epsa_total = epsa_total + ? WHERE id = ?'
-      ).bind(nextChapter, best, score, user.id).run();
-      return json({ ok: true, chapter: nextChapter, best, total: (user.epsa_total || 0) + score });
+      ).bind(nextChapter, best, safeScore, user.id).run();
+      return json({ ok: true, chapter: nextChapter, best, total: (user.epsa_total || 0) + safeScore });
     }
 
     // ---- EPSA sıralaması (herkese açık) ----
@@ -461,7 +472,8 @@ export default {
       if (user instanceof Response) return user;
       const body = await readBody(request);
       if (!body || !Number.isInteger(body.id)) return fail('Geçersiz kullanıcı.');
-      await env.DB.prepare('UPDATE users SET approved = 1 WHERE id = ? AND is_admin = 0').bind(body.id).run();
+      const res = await env.DB.prepare('UPDATE users SET approved = 1 WHERE id = ?').bind(body.id).run();
+      if (!res.meta.changes) return fail('Kullanıcı bulunamadı.', 404);
       return json({ ok: true });
     }
 
@@ -471,7 +483,8 @@ export default {
       if (user instanceof Response) return user;
       const body = await readBody(request);
       if (!body || !Number.isInteger(body.id)) return fail('Geçersiz kullanıcı.');
-      await env.DB.prepare('DELETE FROM users WHERE id = ? AND is_admin = 0').bind(body.id).run();
+      const res = await env.DB.prepare('DELETE FROM users WHERE id = ? AND is_admin = 0').bind(body.id).run();
+      if (!res.meta.changes) return fail('Kullanıcı bulunamadı.', 404);
       await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(body.id).run();
       return json({ ok: true });
     }
@@ -508,8 +521,8 @@ export class Arena {
     this.sessions.set(server, entry);
     server.accept();
 
-    // Yeni oyuncu katıldığında hazırlıklar sıfırlanır (herkes yeniden hazır olmalı)
-    this.resetReady();
+    // Yeni oyuncu katıldığında hazırlıklar sıfırlanır; oyun sürüyorsa kimse oynuyor durumdan çıkarılmaz
+    if (this.phase !== 'running') this.resetReady();
 
     server.addEventListener('message', (event) => {
       try {
@@ -535,7 +548,7 @@ export class Arena {
           entry.playing = false;
           entry.ready = false;
           if (this.phase !== 'lobby' && Array.from(this.sessions.values()).every((s) => !s.playing)) {
-            this.resetReady();
+            this.resetAll();
             this.phase = 'lobby';
           }
         }
@@ -543,11 +556,14 @@ export class Arena {
       this.broadcast();
     });
 
+    let closed = false;
     const close = () => {
+      if (closed) return;
+      closed = true;
       this.sessions.delete(server);
       if (this.phase === 'starting') this.cancelStart();
       if (Array.from(this.sessions.values()).every((s) => !s.playing)) {
-        this.resetReady();
+        this.resetAll();
         this.phase = 'lobby';
       }
       this.broadcast();
@@ -575,6 +591,7 @@ export class Arena {
       .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
       .map((s, i) => ({
         rank: i + 1,
+        uid: s.uid,
         name: s.name,
         score: s.score,
         face: s.face,
@@ -588,6 +605,10 @@ export class Arena {
   }
 
   resetReady() {
+    for (const s of this.sessions.values()) s.ready = false;
+  }
+
+  resetAll() {
     for (const s of this.sessions.values()) { s.ready = false; s.playing = false; }
   }
 

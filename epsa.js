@@ -29,7 +29,7 @@
   function resize() {
     const r = $('epsaCanvasWrap').getBoundingClientRect();
     W = Math.max(320, r.width);
-    H = Math.max(220, r.height);
+    H = Math.max(1, r.height);
     dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
@@ -77,7 +77,9 @@
       { name: 'Aycan Hanım', x: 900, min: 830, max: 1090, color: '#a855f7' },
       { name: 'Esin Hanım', x: 1460, min: 1380, max: 1640, color: '#0ea5e9' },
       { name: 'Mikail Abi', x: 2100, min: 2020, max: 2250, color: '#ef4444' },
+      { name: 'Esin Hanım', x: 2380, min: 2320, max: 2480, color: '#0ea5e9' },
       { name: 'Aycan Hanım', x: 2660, min: 2560, max: 2830, color: '#a855f7' },
+      { name: 'Esin Hanım', x: 2950, min: 2880, max: 3060, color: '#0ea5e9' },
     ],
     // ödüller buildCoins() ile zemine/platformlara/boşluklara dağıtılır
     sacks: [
@@ -206,6 +208,8 @@
     swipeTimer = 0;
     swipeDir = 0;
     touchStart = null;
+    keys.left = false;
+    keys.right = false;
     rafId = requestAnimationFrame(loop);
   }
 
@@ -400,6 +404,11 @@
           e.facing = e.vx >= 0 ? 1 : -1;
         }
       }
+      // Devriye sınırları (sadece kovalayıcı olmayanlar)
+      if (!e.dynamic && !e.pursuer && !chasing) {
+        if (e.x <= e.min) { e.x = e.min; e.vx = Math.abs(e.vx); e.facing = 1; }
+        if (e.x >= e.max) { e.x = e.max; e.vx = -Math.abs(e.vx); e.facing = -1; }
+      }
       e.x = Math.max(0, Math.min(LEVEL.width - 28, e.x));
 
       // Yer çekimi + dikey çarpışma
@@ -413,6 +422,7 @@
         }
       }
 
+      if (e.y > H + 100) { e.dead = true; continue; } // çukura düşen temizlensin
       if (e.dynamic && !e.pursuer && dist > 700) { e.dead = true; continue; }
 
       const hit = s.x < e.x + 28 && s.x + PW > e.x && s.y < e.y + 30 && s.y + PH > e.y;
@@ -899,13 +909,14 @@
 
   /* ---------- Girdi ---------- */
   window.addEventListener('keydown', (e) => {
+    if (!screens.game.classList.contains('active')) return;
     if (e.code === 'ArrowLeft') { keys.left = true; e.preventDefault(); }
     if (e.code === 'ArrowRight') { keys.right = true; e.preventDefault(); }
     if (e.code === 'ArrowUp' || e.code === 'Space') {
       e.preventDefault();
       if (!e.repeat) jump();
     }
-    if (e.code === 'Escape' && screens.game.classList.contains('active')) {
+    if (e.code === 'Escape') {
       paused = !paused;
       $('epsaPauseBox').hidden = !paused;
     }
@@ -914,6 +925,7 @@
     if (e.code === 'ArrowLeft') keys.left = false;
     if (e.code === 'ArrowRight') keys.right = false;
   });
+  window.addEventListener('blur', () => { keys.left = false; keys.right = false; });
 
   function pad(id, key, isJump) {
     const el = $(id);
